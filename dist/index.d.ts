@@ -92,6 +92,8 @@ interface SwitchingFixture {
 }
 /** Evidence for truncating a settled waveform tail. */
 interface WaveformTailTruncation {
+    /** Longest overlap with a verified idle prefix of the following waveform. */
+    maxLeadingOverlapSeconds?: number;
     physicalPin: string;
     model: string;
     edge: WaveformEdge;
