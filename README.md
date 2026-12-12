@@ -150,6 +150,17 @@ For a resistive pin, the converter keeps one parallel branch for its N − 1 unc
 
 Adjacent transitions may share a PWL knot when the coefficients agree within 0.01. If a measured edge overlaps the next transition, conversion trims its tail only when both fixture voltages have settled within 1% of their final swings and the held switching coefficients stay within 0.01. The result records each cutoff and its measured error in `metadata.switchingTails`. A capture ending within an edge gets one final sample, interpolated when it falls between measured knots.
 
+A trigger can arrive before the previous cutoff if the incoming waveform
+is still idle. Both incoming fixture voltages must stay within 1% of
+their own swing from the initial level. Both coefficients must stay within
+0.01 of the initial logical state and of the previous cutoff values. The
+check includes the first knot at or beyond the join. The previous measured
+edge runs to its cutoff and the incoming knots keep their original absolute
+times. `metadata.switchingTails[].maxLeadingOverlapSeconds` records the
+longest such overlap for that outgoing edge. This tolerance-based splice
+does not model interruption of an active edge or charge history. Active
+overlap and overlap spanning another trigger are rejected.
+
 The real SN74LVC1G04 general-API fixture regression measured maximum RMS error **0.0031010076412668944 V** across its original two rising and two falling fixtures. The real SN65HVD72 test executes nonalternating repeated data through two complementary electrical output legs and a 54-ohm differential load. Existing TI/Winbond tests check vendor selectors, static currents, package mapping and local-ground offsets. Fixture agreement establishes consistency with the vendor data used for reconstruction; it does not independently validate silicon, board extraction or protocol compliance.
 
 The lower-level `parseIbis`, `convertIbisBuffer`, `logicalBitSchedule` and `bitWeights` helpers are exported. Legacy `convertIbisComponentToSpice`, `resolveIbisModel` and the CLI remain compatible with the earlier clock configuration; **legacy numeric times remain seconds**. New TSX examples use the general definition/run API.

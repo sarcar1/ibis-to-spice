@@ -1396,6 +1396,41 @@ function findWaveformTailTruncation({
     }))
   };
 }
+function hasIdlePrefix({
+  buffer,
+  corner,
+  edge,
+  coefficients,
+  previous,
+  overlap
+}) {
+  const joinIndex = coefficients.findIndex(([time]) => time >= overlap);
+  if (joinIndex < 0) return false;
+  const initial = Number(edge === "falling");
+  for (const [, up, down] of coefficients.slice(0, joinIndex + 1)) {
+    if (!(Math.max(
+      Math.abs(up - initial),
+      Math.abs(down - (1 - initial)),
+      Math.abs(up - previous[1]),
+      Math.abs(down - previous[2])
+    ) <= STEADY_STATE_TOLERANCE))
+      return false;
+  }
+  const fixtures = buffer.waveforms.filter((w) => w.kind === edge).slice(0, WAVEFORM_FIXTURE_COUNT);
+  if (fixtures.length !== WAVEFORM_FIXTURE_COUNT) return false;
+  return fixtures.every((w) => {
+    const table = w.data.map(
+      ([time, ...values]) => [
+        time,
+        cornerValue(values, corner, edge)
+      ]
+    );
+    const start = table[0][1];
+    const swing = Math.abs(table[table.length - 1][1] - start);
+    const stop = table.findIndex(([time]) => time >= overlap);
+    return swing > 0 && stop >= 0 && table.slice(0, stop + 1).every(([, v]) => Math.abs(v - start) <= STEADY_STATE_TOLERANCE * swing);
+  });
+}
 
 // lib/switching-coefficients.ts
 var HOLD_STEP_SECONDS = 1e-11;
@@ -1435,6 +1470,7 @@ function scheduleSwitchingCoefficients({
     [0, schedule.initialState, 1 - schedule.initialState]
   ];
   const tails = [];
+  let pendingTail;
   const edgeSamples = /* @__PURE__ */ new Map();
   for (const [index, transition] of schedule.transitions.entries()) {
     const edge = transition.state === 1 ? "rising" : "falling";
@@ -1455,6 +1491,29 @@ function scheduleSwitchingCoefficients({
         "Switching waveform must start at zero relative time"
       );
     }
+    const last2 = samples[samples.length - 1];
+    const previousTail = pendingTail;
+    pendingTail = void 0;
+    if (previousTail) {
+      const overlap = last2[0] - transition.time;
+      if (last2[0] >= (schedule.transitions[index + 1]?.time ?? Infinity) || !hasIdlePrefix({
+        buffer,
+        corner,
+        edge,
+        coefficients,
+        previous: last2,
+        overlap
+      })) {
+        throw new IbisError(
+          "overlapping_edges",
+          `${buffer.name}: actual ${previousTail.edge} transition has not settled before the next edge becomes active`
+        );
+      }
+      previousTail.maxLeadingOverlapSeconds = Math.max(
+        previousTail.maxLeadingOverlapSeconds ?? 0,
+        overlap
+      );
+    }
     const nextTime = schedule.transitions[index + 1]?.time;
     if (nextTime !== void 0 && transition.time + coefficients[coefficients.length - 1][0] > nextTime) {
       let tail = tails.find((entry) => entry.edge === edge);
@@ -1468,16 +1527,25 @@ function scheduleSwitchingCoefficients({
         });
         if (tail) tails.push(tail);
       }
-      if (!tail || transition.time + tail.cutoffTimeSeconds > nextTime) {
+      if (!tail) {
         throw new IbisError(
           "overlapping_edges",
           `${buffer.name}: actual ${edge} transition has not settled before the next edge (1% fixture swing and 0.01 switching-coefficient tolerances); active-transition interruption is unsupported`
         );
       }
       const cutoffTime = tail.cutoffTimeSeconds;
+      if (transition.time + cutoffTime > nextTime) pendingTail = tail;
       coefficients = coefficients.filter(([time]) => time <= cutoffTime);
     }
-    const last2 = samples[samples.length - 1];
+    if (previousTail) {
+      const points2 = captureEdge({
+        coefficients,
+        start: transition.time,
+        stop: schedule.duration
+      });
+      for (const point of points2) if (point[0] > last2[0]) samples.push(point);
+      continue;
+    }
     const stitchError = Math.max(
       Math.abs(coefficients[0][1] - last2[1]),
       Math.abs(coefficients[0][2] - last2[2])
