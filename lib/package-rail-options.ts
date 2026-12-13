@@ -9,6 +9,7 @@ import type {
 export interface PackageRailOptions {
   dieRails: IbisPackageDieRails
   ballCounts: Record<string, number>
+  dieRailVoltages: Record<string, number>
   /** True when the options leave the output byte-identical to a definition without them. */
   isDefault: boolean
   identity: { dieRails: IbisPackageDieRails; ballCounts: Array<[string, number]> }
@@ -50,10 +51,19 @@ export function resolvePackageRailOptions({
         `${physicalPin}: ball counts apply to mapped power, ground or reference rail pins`,
       )
   }
+  const dieRailVoltages = definition.dieRailVoltages || {}
+  for (const [port, volts] of Object.entries(dieRailVoltages)) {
+    if (!Number.isFinite(volts))
+      throw new IbisError(
+        "invalid_die_rail_voltage",
+        `${port}: die rail voltage must be a finite number, not ${volts}`,
+      )
+  }
   const isDefault = dieRails === "ideal-bias" && entries.length === 0
   return {
     dieRails,
     ballCounts,
+    dieRailVoltages,
     isDefault,
     identity: { dieRails, ballCounts: entries },
   }
