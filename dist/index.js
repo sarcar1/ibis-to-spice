@@ -650,7 +650,8 @@ var DIE_VOLTAGE_TOLERANCE_VOLTS = 1e-8;
 function resolveRailReferences({
   pins,
   buffers,
-  corner
+  corner,
+  dieRailVoltages
 }) {
   const rails = /* @__PURE__ */ new Map();
   for (const [index, pin] of pins.entries()) {
@@ -667,6 +668,7 @@ function resolveRailReferences({
           corner,
           "external reference"
         );
+      if (port in dieRailVoltages) voltageVolts = dieRailVoltages[port];
       const previous = rails.get(port);
       if (previous?.voltageVolts !== void 0 && voltageVolts !== void 0 && Math.abs(previous.voltageVolts - voltageVolts) > DIE_VOLTAGE_TOLERANCE_VOLTS) {
         throw new IbisError(
@@ -1060,7 +1062,7 @@ function buildExtendedPackage({
   sourceLabel,
   railOptions
 }) {
-  const { dieRails, ballCounts, isDefault } = railOptions;
+  const { dieRails, ballCounts, dieRailVoltages, isDefault } = railOptions;
   const terminals = resolvePackageTerminals({
     mapping,
     mappedPins: metadata.packageData.mappedPins,
@@ -1078,7 +1080,8 @@ function buildExtendedPackage({
   const railReferences = resolveRailReferences({
     pins: metadata.pins,
     buffers,
-    corner
+    corner,
+    dieRailVoltages
   });
   const input = { terminals, coupled, component, references: railReferences };
   let network;
@@ -1265,10 +1268,19 @@ function resolvePackageRailOptions({
         `${physicalPin}: ball counts apply to mapped power, ground or reference rail pins`
       );
   }
+  const dieRailVoltages = definition.dieRailVoltages || {};
+  for (const [port, volts] of Object.entries(dieRailVoltages)) {
+    if (!Number.isFinite(volts))
+      throw new IbisError(
+        "invalid_die_rail_voltage",
+        `${port}: die rail voltage must be a finite number, not ${volts}`
+      );
+  }
   const isDefault = dieRails === "ideal-bias" && entries.length === 0;
   return {
     dieRails,
     ballCounts,
+    dieRailVoltages,
     isDefault,
     identity: { dieRails, ballCounts: entries }
   };
