@@ -1,22 +1,24 @@
+import { findHoldIndex } from "./find-hold-index"
+import { fixtureDeviation } from "./fixture-deviation"
+import { getHoldError } from "./get-hold-error"
 import { cornerValue } from "./parse-ibis"
-import { interpolate } from "./convert"
+import { settledIndex } from "./settled-index"
+import {
+  type FixtureVoltageTable,
+  STEADY_STATE_TOLERANCE,
+  type SwitchingCoefficientSamples,
+  WAVEFORM_FIXTURE_COUNT,
+  type WaveformEdge,
+} from "./switching-waveform"
 import type { IbisBuffer, IbisCorner } from "./types"
 
-/** Time in seconds and measured pullup and pulldown coefficients. */
-export type SwitchingCoefficientSamples = Array<
-  [seconds: number, pullup: number, pulldown: number]
->
+export { hasIdlePrefix } from "./has-idle-prefix"
+export {
+  STEADY_STATE_TOLERANCE,
+  type SwitchingCoefficientSamples,
+  type WaveformEdge,
+} from "./switching-waveform"
 
-/** Samples from a fixture at one selected IBIS corner. */
-type FixtureVoltageTable = Array<[seconds: number, voltage: number]>
-
-/** Measured transition direction in an IBIS waveform. */
-export type WaveformEdge = IbisBuffer["waveforms"][number]["kind"]
-
-/** Use the same two fixtures as the switching coefficient solver. */
-const WAVEFORM_FIXTURE_COUNT = 2
-/** A tail is settled within 1% of the fixture swing and within 0.01 in switching coefficient. */
-export const STEADY_STATE_TOLERANCE = 0.01
 /** Evidence for fixture voltage settlement over the discarded portion of an edge. */
 interface SwitchingFixture {
   resistanceOhms: number
@@ -38,85 +40,6 @@ export interface WaveformTailTruncation {
   maxCoefficientDeviation: number
   maxCoefficientHoldError: number
   fixtures: SwitchingFixture[]
-}
-
-/** Earliest sample whose entire suffix stays in tolerance; a late excursion resets the window. */
-function settledIndex({
-  deviations,
-  limit,
-}: {
-  deviations: number[]
-  limit: number
-}): number {
-  let index = deviations.length
-  while (index > 0 && deviations[index - 1] <= limit) index--
-  return index
-}
-
-/** Measure a fixture's largest remaining deviation from its final voltage. */
-function fixtureDeviation({
-  table,
-  timeSeconds,
-}: {
-  table: FixtureVoltageTable
-  timeSeconds: number
-}): number {
-  const final = table[table.length - 1][1]
-  const remaining = table
-    .filter(([sampleTime]) => sampleTime >= timeSeconds)
-    .map(([, voltage]) => voltage)
-  const voltages = [interpolate(table, timeSeconds), ...remaining]
-  return Math.max(...voltages.map((voltage) => Math.abs(voltage - final)))
-}
-
-/** Find the earliest cutoff whose held coefficients approximate the entire omitted suffix. */
-function findHoldIndex({
-  coefficientSamples,
-  timeSeconds,
-}: {
-  coefficientSamples: SwitchingCoefficientSamples
-  timeSeconds: number
-}): number {
-  let minPullup = Infinity
-  let maxPullup = -Infinity
-  let minPulldown = Infinity
-  let maxPulldown = -Infinity
-  let cut = -1
-  for (let index = coefficientSamples.length - 1; index >= 0; index--) {
-    const [seconds, pullup, pulldown] = coefficientSamples[index]
-    if (seconds < timeSeconds) break
-    minPullup = Math.min(minPullup, pullup)
-    maxPullup = Math.max(maxPullup, pullup)
-    minPulldown = Math.min(minPulldown, pulldown)
-    maxPulldown = Math.max(maxPulldown, pulldown)
-    const holdError = Math.max(
-      pullup - minPullup,
-      maxPullup - pullup,
-      pulldown - minPulldown,
-      maxPulldown - pulldown,
-    )
-    if (holdError <= STEADY_STATE_TOLERANCE) cut = index
-  }
-  return cut
-}
-
-/** Measure the maximum coefficient error introduced by holding a tail. */
-function getHoldError({
-  coefficientSamples,
-  index,
-}: {
-  coefficientSamples: SwitchingCoefficientSamples
-  index: number
-}): number {
-  const [, heldPullup, heldPulldown] = coefficientSamples[index]
-  let maxError = 0
-  for (const [, pullup, pulldown] of coefficientSamples.slice(index))
-    maxError = Math.max(
-      maxError,
-      Math.abs(pullup - heldPullup),
-      Math.abs(pulldown - heldPulldown),
-    )
-  return maxError
 }
 
 /** Check measured fixture voltages and derived switching coefficients over the full waveform tail. */
@@ -192,60 +115,4 @@ export function findWaveformTailTruncation({
       }),
     })),
   }
-}
-
-/** Require both incoming fixture voltages and weights to stay idle through the join. */
-export function hasIdlePrefix({
-  buffer,
-  corner,
-  edge,
-  coefficients,
-  previous,
-  overlap,
-}: {
-  buffer: IbisBuffer
-  corner: IbisCorner
-  edge: WaveformEdge
-  coefficients: SwitchingCoefficientSamples
-  previous: SwitchingCoefficientSamples[number]
-  overlap: number
-}): boolean {
-  const joinIndex = coefficients.findIndex(([time]) => time >= overlap)
-  if (joinIndex < 0) return false
-  const initial = Number(edge === "falling")
-  for (const [, up, down] of coefficients.slice(0, joinIndex + 1)) {
-    if (
-      !(
-        Math.max(
-          Math.abs(up - initial),
-          Math.abs(down - (1 - initial)),
-          Math.abs(up - previous[1]),
-          Math.abs(down - previous[2]),
-        ) <= STEADY_STATE_TOLERANCE
-      )
-    )
-      return false
-  }
-  const fixtures = buffer.waveforms
-    .filter((w) => w.kind === edge)
-    .slice(0, WAVEFORM_FIXTURE_COUNT)
-  if (fixtures.length !== WAVEFORM_FIXTURE_COUNT) return false
-  return fixtures.every((w) => {
-    const table = w.data.map(
-      ([time, ...values]): FixtureVoltageTable[number] => [
-        time,
-        cornerValue(values, corner, edge),
-      ],
-    )
-    const start = table[0][1]
-    const swing = Math.abs(table[table.length - 1][1] - start)
-    const stop = table.findIndex(([time]) => time >= overlap)
-    return (
-      swing > 0 &&
-      stop >= 0 &&
-      table
-        .slice(0, stop + 1)
-        .every(([, v]) => Math.abs(v - start) <= STEADY_STATE_TOLERANCE * swing)
-    )
-  })
 }

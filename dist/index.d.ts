@@ -83,6 +83,7 @@ type SwitchingCoefficientSamples = Array<[
 ]>;
 /** Measured transition direction in an IBIS waveform. */
 type WaveformEdge = IbisBuffer["waveforms"][number]["kind"];
+
 /** Evidence for fixture voltage settlement over the discarded portion of an edge. */
 interface SwitchingFixture {
     resistanceOhms: number;
