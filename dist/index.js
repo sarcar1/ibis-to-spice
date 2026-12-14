@@ -1274,26 +1274,37 @@ function resolvePackageRailOptions({
   };
 }
 
-// lib/switching-tail.ts
+// lib/capture-edge.ts
+function captureEdge({
+  coefficients,
+  start,
+  stop
+}) {
+  const points = [];
+  for (const [index, [time, ku, kd]] of coefficients.entries()) {
+    const absolute = start + time;
+    if (absolute > stop) {
+      if (points.at(-1)?.[0] !== stop && index > 0) {
+        const [previousTime, previousKu, previousKd] = coefficients[index - 1];
+        const fraction = (stop - start - previousTime) / (time - previousTime);
+        points.push([
+          stop,
+          previousKu + fraction * (ku - previousKu),
+          previousKd + fraction * (kd - previousKd)
+        ]);
+      }
+      break;
+    }
+    if (points.at(-1)?.[0] !== absolute) points.push([absolute, ku, kd]);
+  }
+  return points;
+}
+
+// lib/switching-waveform.ts
 var WAVEFORM_FIXTURE_COUNT = 2;
 var STEADY_STATE_TOLERANCE = 0.01;
-function settledIndex({
-  deviations,
-  limit
-}) {
-  let index = deviations.length;
-  while (index > 0 && deviations[index - 1] <= limit) index--;
-  return index;
-}
-function fixtureDeviation({
-  table,
-  timeSeconds
-}) {
-  const final = table[table.length - 1][1];
-  const remaining = table.filter(([sampleTime]) => sampleTime >= timeSeconds).map(([, voltage]) => voltage);
-  const voltages = [interpolate(table, timeSeconds), ...remaining];
-  return Math.max(...voltages.map((voltage) => Math.abs(voltage - final)));
-}
+
+// lib/find-hold-index.ts
 function findHoldIndex({
   coefficientSamples,
   timeSeconds
@@ -1320,6 +1331,19 @@ function findHoldIndex({
   }
   return cut;
 }
+
+// lib/fixture-deviation.ts
+function fixtureDeviation({
+  table,
+  timeSeconds
+}) {
+  const final = table[table.length - 1][1];
+  const remaining = table.filter(([sampleTime]) => sampleTime >= timeSeconds).map(([, voltage]) => voltage);
+  const voltages = [interpolate(table, timeSeconds), ...remaining];
+  return Math.max(...voltages.map((voltage) => Math.abs(voltage - final)));
+}
+
+// lib/get-hold-error.ts
 function getHoldError({
   coefficientSamples,
   index
@@ -1334,6 +1358,55 @@ function getHoldError({
     );
   return maxError;
 }
+
+// lib/settled-index.ts
+function settledIndex({
+  deviations,
+  limit
+}) {
+  let index = deviations.length;
+  while (index > 0 && deviations[index - 1] <= limit) index--;
+  return index;
+}
+
+// lib/has-idle-prefix.ts
+function hasIdlePrefix({
+  buffer,
+  corner,
+  edge,
+  coefficients,
+  previous,
+  overlap
+}) {
+  const joinIndex = coefficients.findIndex(([time]) => time >= overlap);
+  if (joinIndex < 0) return false;
+  const initial = Number(edge === "falling");
+  for (const [, up, down] of coefficients.slice(0, joinIndex + 1)) {
+    if (!(Math.max(
+      Math.abs(up - initial),
+      Math.abs(down - (1 - initial)),
+      Math.abs(up - previous[1]),
+      Math.abs(down - previous[2])
+    ) <= STEADY_STATE_TOLERANCE))
+      return false;
+  }
+  const fixtures = buffer.waveforms.filter((w) => w.kind === edge).slice(0, WAVEFORM_FIXTURE_COUNT);
+  if (fixtures.length !== WAVEFORM_FIXTURE_COUNT) return false;
+  return fixtures.every((w) => {
+    const table = w.data.map(
+      ([time, ...values]) => [
+        time,
+        cornerValue(values, corner, edge)
+      ]
+    );
+    const start = table[0][1];
+    const swing = Math.abs(table[table.length - 1][1] - start);
+    const stop = table.findIndex(([time]) => time >= overlap);
+    return swing > 0 && stop >= 0 && table.slice(0, stop + 1).every(([, v]) => Math.abs(v - start) <= STEADY_STATE_TOLERANCE * swing);
+  });
+}
+
+// lib/switching-tail.ts
 function findWaveformTailTruncation({
   buffer,
   corner,
@@ -1396,69 +1469,10 @@ function findWaveformTailTruncation({
     }))
   };
 }
-function hasIdlePrefix({
-  buffer,
-  corner,
-  edge,
-  coefficients,
-  previous,
-  overlap
-}) {
-  const joinIndex = coefficients.findIndex(([time]) => time >= overlap);
-  if (joinIndex < 0) return false;
-  const initial = Number(edge === "falling");
-  for (const [, up, down] of coefficients.slice(0, joinIndex + 1)) {
-    if (!(Math.max(
-      Math.abs(up - initial),
-      Math.abs(down - (1 - initial)),
-      Math.abs(up - previous[1]),
-      Math.abs(down - previous[2])
-    ) <= STEADY_STATE_TOLERANCE))
-      return false;
-  }
-  const fixtures = buffer.waveforms.filter((w) => w.kind === edge).slice(0, WAVEFORM_FIXTURE_COUNT);
-  if (fixtures.length !== WAVEFORM_FIXTURE_COUNT) return false;
-  return fixtures.every((w) => {
-    const table = w.data.map(
-      ([time, ...values]) => [
-        time,
-        cornerValue(values, corner, edge)
-      ]
-    );
-    const start = table[0][1];
-    const swing = Math.abs(table[table.length - 1][1] - start);
-    const stop = table.findIndex(([time]) => time >= overlap);
-    return swing > 0 && stop >= 0 && table.slice(0, stop + 1).every(([, v]) => Math.abs(v - start) <= STEADY_STATE_TOLERANCE * swing);
-  });
-}
 
 // lib/switching-coefficients.ts
 var HOLD_STEP_SECONDS = 1e-11;
 var HOLD_STEP_GAP_FRACTION = 0.5;
-function captureEdge({
-  coefficients,
-  start,
-  stop
-}) {
-  const points = [];
-  for (const [index, [time, ku, kd]] of coefficients.entries()) {
-    const absolute = start + time;
-    if (absolute > stop) {
-      if (points.at(-1)?.[0] !== stop && index > 0) {
-        const [previousTime, previousKu, previousKd] = coefficients[index - 1];
-        const fraction = (stop - start - previousTime) / (time - previousTime);
-        points.push([
-          stop,
-          previousKu + fraction * (ku - previousKu),
-          previousKd + fraction * (kd - previousKd)
-        ]);
-      }
-      break;
-    }
-    if (points.at(-1)?.[0] !== absolute) points.push([absolute, ku, kd]);
-  }
-  return points;
-}
 function scheduleSwitchingCoefficients({
   converted,
   schedule,
